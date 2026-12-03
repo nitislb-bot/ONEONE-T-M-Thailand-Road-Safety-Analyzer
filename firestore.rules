@@ -65,6 +65,14 @@ service cloud.firestore {
       allow read, write: if isAuthenticated();
     }
 
+    match /sdx_employees/{id} {
+      allow read, write: if isAuthenticated();
+    }
+
+    match /sdx_tasks/{id} {
+      allow read, write: if isAuthenticated();
+    }
+
     match /users/{userId} {
       allow read: if isAuthenticated() && request.auth.uid == userId;
       allow write: if isAuthenticated() && request.auth.uid == userId && 

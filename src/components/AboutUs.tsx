@@ -28,6 +28,17 @@ export const AboutUs: React.FC<AboutUsProps> = ({ onBack, locale }) => {
       </div>
 
       <div className="p-6 md:p-10 max-w-4xl mx-auto space-y-12">
+        {/* Free Personal & Educational Mapping Notice */}
+        <section className="bg-emerald-950/30 border border-emerald-500/30 p-6 rounded-2xl shadow-xl space-y-2">
+          <div className="flex items-center gap-3 text-emerald-400">
+            <ShieldCheck className="w-6 h-6" />
+            <h2 className="text-lg font-bold uppercase tracking-wider">{t.freeEducationalBadge}</h2>
+          </div>
+          <p className="text-sm text-emerald-100/80 leading-relaxed">
+            {t.freeEducationalNotice}
+          </p>
+        </section>
+
         {/* Mission Statement */}
         <section className="space-y-4">
           <div className="flex items-center gap-3 text-blue-400">

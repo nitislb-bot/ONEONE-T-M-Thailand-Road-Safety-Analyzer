@@ -33,6 +33,8 @@ export const analysesCollection = collection(db, 'analyses');
 export const journeyPlansCollection = collection(db, 'journey_plans');
 export const coachingReportsCollection = collection(db, 'coaching_reports');
 export const hazardsCollection = collection(db, 'community_hazards');
+export const sdxEmployeesCollection = collection(db, 'sdx_employees');
+export const sdxTasksCollection = collection(db, 'sdx_tasks');
 
 export enum OperationType {
   CREATE = 'create',

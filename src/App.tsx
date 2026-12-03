@@ -7,10 +7,12 @@ import React, { useState, useEffect, Component, ErrorInfo, ReactNode } from 'rea
 import { Sidebar } from './components/Sidebar';
 import { MapComponent } from './components/MapComponent';
 import { AboutUs } from './components/AboutUs';
+import { LandingCover } from './components/LandingCover';
 import { SafetyAnalysis, BlackSpot, Accident, JourneySafetyReport, DriverCoachingReport } from './services/geminiService';
 import { auth, db, signIn, signOut, analysesCollection, journeyPlansCollection, coachingReportsCollection, handleFirestoreError, OperationType } from './firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { onSnapshot, query, orderBy, limit, setDoc, doc, deleteDoc, updateDoc } from 'firebase/firestore';
+import { APIProvider } from '@vis.gl/react-google-maps';
 import { LogIn, LogOut, ShieldAlert, RefreshCw, Info, Languages, MapPin } from 'lucide-react';
 import { Locale, translations } from './i18n';
 
@@ -108,6 +110,7 @@ export default function App() {
   const [journeyHistory, setJourneyHistory] = useState<JourneySafetyReport[]>([]);
   const [coachingHistory, setCoachingHistory] = useState<DriverCoachingReport[]>([]);
   const [selectedPoint, setSelectedPoint] = useState<{ lat: number, lng: number } | null>(null);
+  const [showCover, setShowCover] = useState(true);
   const [view, setView] = useState<'map' | 'about'>('map');
   const [locale, setLocale] = useState<Locale>('th');
   const [activeTab, setActiveTab] = useState<'map' | 'sidebar'>('sidebar');
@@ -115,8 +118,16 @@ export default function App() {
   const [requestedAccident, setRequestedAccident] = useState<Accident | null>(null);
   const [journeyPlan, setJourneyPlan] = useState<JourneySafetyReport | null>(null);
   const [coachingReport, setCoachingReport] = useState<DriverCoachingReport | null>(null);
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
 
   const t = translations[locale];
+  const googleMapsApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
 
   // Auth Listener
   useEffect(() => {
@@ -160,6 +171,8 @@ export default function App() {
         id: doc.id
       })) as JourneySafetyReport[];
       setJourneyHistory(newHistory);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'journey_plans');
     });
 
     const qCoaching = query(coachingReportsCollection, orderBy('timestamp', 'desc'), limit(100));
@@ -169,6 +182,8 @@ export default function App() {
         id: doc.id
       })) as DriverCoachingReport[];
       setCoachingHistory(newHistory);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'coaching_reports');
     });
 
     return () => {
@@ -203,15 +218,17 @@ export default function App() {
   const handleJourneyPlanComplete = async (plan: JourneySafetyReport) => {
     if (!user) return;
     const id = Date.now().toString();
-    const newPlan: JourneySafetyReport = {
+    const rawPlan: JourneySafetyReport = {
       ...plan,
       id,
       timestamp: Date.now(),
-      createdBy: user.displayName || user.email || 'Unknown'
+      createdBy: user.displayName || user.email || 'Unknown',
+      isAiGenerated: !plan.isQuotaFallback
     };
+    const sanitizedPlan = JSON.parse(JSON.stringify(rawPlan)) as JourneySafetyReport;
     try {
-      await setDoc(doc(db, 'journey_plans', id), newPlan);
-      setJourneyPlan(newPlan);
+      await setDoc(doc(db, 'journey_plans', id), sanitizedPlan);
+      setJourneyPlan(sanitizedPlan);
       setActiveTab('map');
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `journey_plans/${id}`);
@@ -320,6 +337,48 @@ export default function App() {
     }
   };
 
+  const handleUpdateJourneyPlan = async (updatedPlan: JourneySafetyReport) => {
+    if (!user) return;
+    const rawPlan: JourneySafetyReport = {
+      ...updatedPlan,
+      lastUpdatedBy: user.displayName || user.email || 'Unknown'
+    };
+    const sanitizedPlan = JSON.parse(JSON.stringify(rawPlan)) as JourneySafetyReport;
+    setJourneyPlan(sanitizedPlan);
+    if (sanitizedPlan.id) {
+      try {
+        const { id: docId, ...fields } = sanitizedPlan;
+        await updateDoc(doc(db, 'journey_plans', docId), fields);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `journey_plans/${sanitizedPlan.id}`);
+      }
+    }
+  };
+
+  const handleDeleteJourneyPlan = async (id: string) => {
+    if (!user) return;
+    try {
+      await deleteDoc(doc(db, 'journey_plans', id));
+      if (journeyPlan?.id === id) {
+        setJourneyPlan(null);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `journey_plans/${id}`);
+    }
+  };
+
+  const handleDeleteCoachingReport = async (id: string) => {
+    if (!user) return;
+    try {
+      await deleteDoc(doc(db, 'coaching_reports', id));
+      if (coachingReport?.id === id) {
+        setCoachingReport(null);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `coaching_reports/${id}`);
+    }
+  };
+
   const handleLoadHistory = (item: SafetyAnalysis) => {
     setAnalysis(item);
     setActiveTab('map');
@@ -329,6 +388,22 @@ export default function App() {
     setSelectedPoint({ lat, lng });
     setActiveTab('map');
   };
+
+  if (view === 'about') {
+    return <AboutUs onBack={() => setView('map')} locale={locale} />;
+  }
+
+  if (showCover) {
+    return (
+      <LandingCover
+        locale={locale}
+        setLocale={setLocale}
+        onEnterApp={() => setShowCover(false)}
+        onShowAbout={() => setView('about')}
+        isSignedIn={!!user}
+      />
+    );
+  }
 
   if (!isAuthReady) {
     return (
@@ -341,6 +416,14 @@ export default function App() {
   if (!user) {
     return (
       <div className="h-screen w-full flex flex-col items-center justify-center bg-[#050505] p-4">
+        <div className="absolute top-6 left-6">
+          <button
+            onClick={() => setShowCover(true)}
+            className="flex items-center gap-2 px-3 py-1.5 bg-white/5 border border-white/10 rounded-full text-white/70 hover:text-white hover:bg-white/10 transition-all text-xs font-medium"
+          >
+            {locale === 'th' ? '← หน้าปกสถิติ ThaiRSC' : '← Cover & ThaiRSC Stats'}
+          </button>
+        </div>
         <div className="absolute top-6 right-6 flex gap-2">
           <button 
             onClick={() => setLocale(locale === 'en' ? 'th' : 'en')}
@@ -378,95 +461,120 @@ export default function App() {
     );
   }
 
-  if (view === 'about') {
-    return <AboutUs onBack={() => setView('map')} locale={locale} />;
-  }
-
   return (
     <ErrorBoundary>
-      <div className="flex flex-col md:flex-row h-[100dvh] w-full bg-[#050505] overflow-hidden font-sans print:flex-col print:h-auto print:bg-white print:overflow-visible">
-        {/* Mobile Navigation Tabs */}
-        <div className="md:hidden flex items-center justify-center p-2 bg-[#0a0a0a] border-t border-white/10 gap-4 z-50 order-last shrink-0">
-          <button 
-            onClick={() => setActiveTab('sidebar')}
-            className={`flex-1 flex flex-col items-center gap-1 py-1.5 rounded-xl transition-all ${
-              activeTab === 'sidebar' 
-                ? 'bg-blue-600/20 text-blue-400 font-bold' 
-                : 'text-white/40 hover:text-white/60'
-            }`}
-          >
-            <ShieldAlert className="w-5 h-5" />
-            <span className="text-[10px] uppercase tracking-wider">{t.analysis}</span>
-          </button>
-          <button 
-            onClick={() => setActiveTab('map')}
-            className={`flex-1 flex flex-col items-center gap-1 py-1.5 rounded-xl transition-all ${
-              activeTab === 'map' 
-                ? 'bg-blue-600/20 text-blue-400 font-bold' 
-                : 'text-white/40 hover:text-white/60'
-            }`}
-          >
-            <MapPin className="w-5 h-5" />
-            <span className="text-[10px] uppercase tracking-wider">{t.mapView}</span>
-          </button>
-        </div>
+      <APIProvider
+        apiKey={googleMapsApiKey}
+        language={locale}
+        region="TH"
+        libraries={['places', 'routes', 'marker', 'geometry', 'geocoding']}
+      >
+        {gmpQuotaExceeded && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+            <span>
+              Google Maps Platform quota reached. If you are the app owner, visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-amber-950 hover:text-amber-800"
+              >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </span>
+          </div>
+        )}
+        <div className="flex flex-col md:flex-row h-[100dvh] w-full bg-[#050505] overflow-hidden font-sans print:flex-col print:h-auto print:bg-white print:overflow-visible">
+          {/* Mobile Navigation Tabs */}
+          <div className="md:hidden flex items-center justify-center p-2 bg-[#0a0a0a] border-t border-white/10 gap-4 z-50 order-last shrink-0">
+            <button 
+              onClick={() => setActiveTab('sidebar')}
+              className={`flex-1 flex flex-col items-center gap-1 py-1.5 rounded-xl transition-all ${
+                activeTab === 'sidebar' 
+                  ? 'bg-blue-600/20 text-blue-400 font-bold' 
+                  : 'text-white/40 hover:text-white/60'
+              }`}
+            >
+              <ShieldAlert className="w-5 h-5" />
+              <span className="text-[10px] uppercase tracking-wider">{t.analysis}</span>
+            </button>
+            <button 
+              onClick={() => setActiveTab('map')}
+              className={`flex-1 flex flex-col items-center gap-1 py-1.5 rounded-xl transition-all ${
+                activeTab === 'map' 
+                  ? 'bg-blue-600/20 text-blue-400 font-bold' 
+                  : 'text-white/40 hover:text-white/60'
+              }`}
+            >
+              <MapPin className="w-5 h-5" />
+              <span className="text-[10px] uppercase tracking-wider">{t.mapView}</span>
+            </button>
+          </div>
 
-        <div className={`${activeTab === 'sidebar' ? 'flex' : 'hidden md:flex'} ${isSidebarFullScreen ? 'w-full' : 'w-full md:w-96'} flex-col md:h-full shrink-0 h-full overflow-hidden transition-all duration-300 ease-in-out`}>
-          <Sidebar 
-            analysis={analysis}
-            onAnalysisComplete={handleAnalysisComplete} 
-            history={history}
-            journeyHistory={journeyHistory}
-            coachingHistory={coachingHistory}
-            onLoadHistory={handleLoadHistory}
-            onLoadJourneyHistory={(item) => {
-              setJourneyPlan(item);
-              setActiveTab('map');
-            }}
-            onLoadCoachingHistory={(item) => {
-              setCoachingReport(item);
-            }}
-            onPointClick={handlePointClick}
-            onDeleteAnalysis={handleDeleteAnalysis}
-            user={user}
-            onSignOut={signOut}
-            onShowAbout={() => setView('about')}
-            locale={locale}
-            setLocale={setLocale}
-            requestedAccident={requestedAccident}
-            clearRequestedAccident={() => setRequestedAccident(null)}
-            onJourneyPlanComplete={handleJourneyPlanComplete}
-            onCoachingReportComplete={handleCoachingReportComplete}
-            coachingReport={coachingReport}
-            isFullScreen={isSidebarFullScreen}
-            toggleFullScreen={() => setIsSidebarFullScreen(!isSidebarFullScreen)}
-          />
+          <div className={`${activeTab === 'sidebar' ? 'flex' : 'hidden md:flex'} ${isSidebarFullScreen ? 'w-full' : 'w-full md:w-96'} flex-col flex-1 min-h-0 md:flex-none md:h-full md:min-h-0 overflow-hidden transition-all duration-300 ease-in-out`}>
+            <Sidebar 
+              analysis={analysis}
+              onAnalysisComplete={handleAnalysisComplete} 
+              history={history}
+              journeyHistory={journeyHistory}
+              coachingHistory={coachingHistory}
+              onLoadHistory={handleLoadHistory}
+              onLoadJourneyHistory={(item) => {
+                setJourneyPlan(item);
+                setActiveTab('map');
+              }}
+              onLoadCoachingHistory={(item) => {
+                setCoachingReport(item);
+              }}
+              onPointClick={handlePointClick}
+              onDeleteAnalysis={handleDeleteAnalysis}
+              onDeleteJourneyPlan={handleDeleteJourneyPlan}
+              onDeleteCoachingReport={handleDeleteCoachingReport}
+              user={user}
+              onSignOut={signOut}
+              onShowAbout={() => setView('about')}
+              locale={locale}
+              setLocale={setLocale}
+              requestedAccident={requestedAccident}
+              clearRequestedAccident={() => setRequestedAccident(null)}
+              onJourneyPlanComplete={handleJourneyPlanComplete}
+              onUpdateJourneyPlan={handleUpdateJourneyPlan}
+              activeJourneyPlan={journeyPlan}
+              onResetJourneyPlan={() => setJourneyPlan(null)}
+              onCoachingReportComplete={handleCoachingReportComplete}
+              coachingReport={coachingReport}
+              isFullScreen={isSidebarFullScreen}
+              toggleFullScreen={() => setIsSidebarFullScreen(!isSidebarFullScreen)}
+            />
+          </div>
+          
+          <div className={`flex-1 min-h-0 relative w-full md:h-full print:h-[500px] print:flex-none print:block print:w-full print:mb-8 print:break-inside-avoid print:border-2 print:border-gray-200 ${
+            activeTab === 'map' ? 'block' : 'hidden md:block'
+          } ${isSidebarFullScreen ? 'md:hidden' : 'md:block'}`}>
+            <MapComponent 
+              blackSpots={analysis?.blackSpots || []} 
+              recentAccidents={analysis?.recentAccidents || []}
+              onUpdateSpot={handleUpdateSpot}
+              onUpdateAccident={handleUpdateAccident}
+              onDeleteSpot={handleDeleteSpot}
+              onDeleteAccident={handleDeleteAccident}
+              onAddSpot={handleAddSpot}
+              isAnalysisActive={!!analysis}
+              selectedPoint={selectedPoint}
+              locale={locale}
+              onRequestDetailedReport={(acc) => {
+                setRequestedAccident(acc);
+                setActiveTab('sidebar'); // Switch to sidebar so user sees the loading state/modal
+              }}
+              journeyPlan={journeyPlan}
+              onUpdateJourneyPlan={handleUpdateJourneyPlan}
+              coachingReport={coachingReport}
+              user={user}
+            />
+          </div>
         </div>
-        
-        <div className={`flex-1 relative w-full h-full print:h-[500px] print:flex-none print:block print:w-full print:mb-8 print:break-inside-avoid print:border-2 print:border-gray-200 ${
-          activeTab === 'map' ? 'block' : 'hidden md:block'
-        } ${isSidebarFullScreen ? 'md:hidden' : 'md:block'}`}>
-          <MapComponent 
-            blackSpots={analysis?.blackSpots || []} 
-            recentAccidents={analysis?.recentAccidents || []}
-            onUpdateSpot={handleUpdateSpot}
-            onUpdateAccident={handleUpdateAccident}
-            onDeleteSpot={handleDeleteSpot}
-            onDeleteAccident={handleDeleteAccident}
-            onAddSpot={handleAddSpot}
-            isAnalysisActive={!!analysis}
-            selectedPoint={selectedPoint}
-            locale={locale}
-            onRequestDetailedReport={(acc) => {
-              setRequestedAccident(acc);
-              setActiveTab('sidebar'); // Switch to sidebar so user sees the loading state/modal
-            }}
-            journeyPlan={journeyPlan}
-            coachingReport={coachingReport}
-            user={user}
-          />
-        </div>
-      </div>
+      </APIProvider>
     </ErrorBoundary>
   );
 }
